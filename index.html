@@ -120,6 +120,7 @@
     let botMode = 'rule';
     const LOCAL_LLM_ENDPOINT = 'http://localhost:8000/api/chat';
     let conversationHistory = [];
+    let fallbackIndex = 0;
 
     const AGENCY_CONFIG = {
       registerUrl: 'https://one.exnesstrack.net/a/amqkm6ll/',
@@ -139,12 +140,102 @@
     اختار من الأزرار بالأسفل أو اكتب سؤالك مباشرة.`;
 
     // =========================================================================
-    // 2. قاعدة المعرفة (Rule-Based)
+    // 2. دوال الذكاء اللغوي (تنظيف النص العربي + حساب التشابه للأخطاء الإملائية)
+    // =========================================================================
+    function normalizeArabic(text) {
+      return String(text)
+        .toLowerCase()
+        // إزالة التشكيل والتطويل
+        .replace(/[ً-ٟـ]/g, '')
+        // توحيد الألف والهمزات
+        .replace(/[إأآا]/g, 'ا')
+        // توحيد الياء والألف المقصورة
+        .replace(/[ىي]/g, 'ي')
+        // توحيد التاء المربوطة والهاء
+        .replace(/ة/g, 'ه')
+        // إزالة علامات الترقيم والرموز
+        .replace(/[^؀-ۿa-z0-9\s]/g, ' ')
+        // تقليص الحروف المكررة (مثلاً: كاش باااك -> كاش باك)
+        .replace(/(.){2,}/g, '$1$1')
+        // تنظيف المسافات الزيادة
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    // حساب المسافة بين كلمتين (Levenshtein Distance) لاكتشاف الأخطاء الإملائية
+    function levenshtein(a, b) {
+      const m = a.length, n = b.length;
+      if (m === 0) return n;
+      if (n === 0) return m;
+      const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+      for (let i = 0; i <= m; i++) dp[i][0] = i;
+      for (let j = 0; j <= n; j++) dp[0][j] = j;
+      for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+          const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+          dp[i][j] = Math.min(
+            dp[i - 1][j] + 1,
+            dp[i][j - 1] + 1,
+            dp[i - 1][j - 1] + cost
+          );
+        }
+      }
+      return dp[m][n];
+    }
+
+    function isFuzzyMatch(inputText, keyword) {
+      const normInput = normalizeArabic(inputText);
+      const normKw = normalizeArabic(keyword);
+      if (!normKw) return false;
+
+      // 1) مطابقة مباشرة بعد التنظيف
+      if (normInput.includes(normKw)) return true;
+
+      // 2) تقريب الكلمات للأخطاء الإملائية (للكلمات التي طولها 4 حروف أو أكثر)
+      if (normKw.length >= 4 && !normKw.includes(' ')) {
+        const words = normInput.split(' ');
+        for (const w of words) {
+          if (Math.abs(w.length - normKw.length) > 2) continue;
+          const dist = levenshtein(w, normKw);
+          const maxAllowed = normKw.length >= 7 ? 2 : 1;
+          if (dist <= maxAllowed) return true;
+        }
+      }
+      return false;
+    }
+
+    // =========================================================================
+    // 3. قاعدة المعرفة الموسّعة (Rule-Based + محادثات يومية)
     // =========================================================================
     const RULES = [
       {
+        id: 'bot_identity',
+        keywords: ['اسمك ايه', 'اسمك', 'مين انت', 'انت مين', 'انت ايه', 'عرفني بنفسك', 'من انت', 'شغال ازاي', 'بتعمل ايه', 'روبوت', 'بوت', 'ذكاء اصطناعي'],
+        reply: `أنا <strong>المساعد الآلي لوكالة أحمد بن علي (Exness)</strong> 🤖<br>
+        موجود هنا عشان أساعدك في أي استفسار يخص <strong>فتح حساب جديد، نقل حسابك بكود الشريك، الكاش باك اليومي (50%)، وقنوات التوصيات والتعليم</strong>. تحب نبدأ بإيه؟`
+      },
+      {
+        id: 'about_agency',
+        keywords: ['مين احمد بن علي', 'احمد بن علي', 'الوكاله دي', 'عن الوكاله', 'بتقدمو ايه', 'خدماتكم', 'ايه خدماتكم', 'موثوقه', 'موثوق', 'مضمونه', 'امان', 'مرخصه'],
+        reply: `<strong>وكالة أحمد بن علي</strong> هي وكالة شريكة لشركة <strong>Exness</strong> العالمية، بتقدم لعملائها باقة متكاملة مجاناً:<br>
+        <ul class="list-disc pr-5 mt-1.5 space-y-1 text-slate-700">
+          <li><strong>كاش باك آلي يومي 50%</strong> من عمولة السبريد.</li>
+          <li><strong>قنوات خاصة</strong> بالصفقات اليومية والتحليلات والتوصيات.</li>
+          <li><strong>خدمات تعليمية</strong> ومحتوى تدريبي لتطوير مهاراتك في التداول.</li>
+          <li><strong>دعم فني مباشر</strong> على تليجرام لمساعدتك خطوة بخطوة.</li>
+        </ul>
+        <div class="mt-2">
+          <a href="${AGENCY_CONFIG.generalChannel}" target="_blank" rel="noopener" class="bot-link">تابع القناة العامة ↗</a>
+        </div>`
+      },
+      {
+        id: 'how_are_you',
+        keywords: ['عامل ايه', 'اخبارك', 'ازيك', 'كيف حالك', 'تمام', 'الحمد لله', 'احوالك', 'ايه الاخبار'],
+        reply: `الحمد لله كله تمام ومستعد أساعدك! 💛<br>قولي، بتدور على معلومة عن <strong>فتح حساب</strong> ولا <strong>الكاش باك 50%</strong> ولا <strong>التوصيات والتعليم</strong>؟`
+      },
+      {
         id: 'open_account',
-        keywords: ['فتح حساب', 'حساب جديد', 'تسجيل', 'اسجل', 'أفتح', 'افتح', 'رابط', 'وكالتكم', 'تحت الوكالة', 'اكسنس', 'exness'],
+        keywords: ['فتح حساب', 'حساب جديد', 'تسجيل', 'اسجل', 'افتح', 'رابط', 'وكالتكم', 'تحت الوكاله', 'اكسنس', 'exness'],
         reply: `خطوات فتح حساب جديد تحت <strong>وكالة أحمد بن علي</strong> بسيطة جداً:
         <ol class="list-decimal pr-5 mt-1.5 space-y-1 text-slate-700">
           <li>اضغط على رابط التسجيل المباشر بالأسفل.</li>
@@ -158,7 +249,7 @@
       },
       {
         id: 'partner_code',
-        keywords: ['نقل', 'انقل', 'أنقل', 'كود', 'الشريك', 'شريك', 'عندى حساب', 'عندي حساب', 'حسابي', 'قديم', 'تغيير'],
+        keywords: ['نقل', 'انقل', 'كود', 'الشريك', 'شريك', 'عندي حساب', 'حسابي', 'قديم', 'تغيير'],
         reply: `لو عندك حساب Exness بالفعل وعايز تنقله تحت <strong>وكالة أحمد بن علي</strong> عشان تستفيد من الكاش باك وكل الخدمات:
         <div class="mt-2 p-2.5 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-between gap-2">
           <div>
@@ -176,7 +267,7 @@
       },
       {
         id: 'cashback',
-        keywords: ['كاش باك', 'كاشباك', 'سبريد', 'السبريد', 'عمولة', 'عموله', 'استرداد', 'نسبة', 'نسبه', 'cashback', '50%'],
+        keywords: ['كاش باك', 'كاشباك', 'سبريد', 'عموله', 'استرداد', 'نسبه', 'cashback', '50%'],
         reply: `نقدم لجميع عملائنا تحت الوكالة خدمة <strong>كاش باك بنسبة 50% من عمولة السبريد</strong> 💰<br>
         <ul class="list-disc pr-5 mt-1.5 space-y-1 text-slate-700">
           <li><strong>الاسترداد:</strong> بيتم استرداده بشكل <strong>آلي يومياً</strong> مباشرة لحسابك.</li>
@@ -189,7 +280,7 @@
       },
       {
         id: 'signals_education',
-        keywords: ['توصيات', 'صفقات', 'تحليلات', 'تحليل', 'تعليم', 'تعليمية', 'كورس', 'شروحات', 'اتعلم', 'أتعلم', 'قناة خاصة', 'قنوات خاصة'],
+        keywords: ['توصيات', 'صفقات', 'تحليلات', 'تحليل', 'تعليم', 'تعليميه', 'كورس', 'شروحات', 'اتعلم', 'قناه خاصه', 'قنوات خاصه'],
         reply: `عملاء وكالة أحمد بن علي بيحصلوا على وصول مجاني لكل الخدمات التالية:<br>
         <ul class="list-disc pr-5 mt-1.5 space-y-1 text-slate-700">
           <li><strong>قنوات خاصة بالصفقات اليومية</strong> والتحليلات والتوصيات.</li>
@@ -203,7 +294,7 @@
       },
       {
         id: 'contact',
-        keywords: ['تواصل', 'دعم', 'تليجرام', 'تيليجرام', 'قناة', 'قناتنا', 'اكلم', 'أكلم', 'مساعدة', 'خالد', 'ادارة', 'إدارة'],
+        keywords: ['تواصل', 'دعم', 'تليجرام', 'تيليجرام', 'قناه', 'قناتنا', 'اكلم', 'مساعده', 'خالد', 'اداره', 'واتساب', 'رقم'],
         reply: `تقدر تتواصل معانا أو تتابع أخبارنا مباشرة عبر تليجرام:<br>
         <div class="flex flex-wrap gap-2 mt-2">
           <a href="${AGENCY_CONFIG.supportAccount}" target="_blank" rel="noopener" class="bot-link bot-link-dark">حساب الدعم المباشر على تليجرام ↗</a>
@@ -212,34 +303,49 @@
       },
       {
         id: 'greeting',
-        keywords: ['اهلا', 'أهلا', 'مرحبا', 'السلام', 'سلام', 'هاي', 'هالو', 'ازيك', 'صباح', 'مساء', 'hi', 'hello'],
+        keywords: ['اهلا', 'مرحبا', 'السلام', 'سلام', 'هاي', 'هالو', 'صباح', 'مساء', 'hi', 'hello', 'hey'],
         reply: `أهلاً بيك في وكالة أحمد بن علي! 🤝<br>تقدر تسألني عن <strong>فتح حساب جديد</strong>، <strong>نقل حسابك بكود الشريك</strong>، <strong>الكاش باك (50%)</strong>، <strong>التوصيات والخدمات التعليمية</strong>، أو <strong>التواصل مع الدعم</strong>.`
       },
       {
         id: 'thanks',
-        keywords: ['شكرا', 'شكراً', 'تسلم', 'متشكر', 'جزاك', 'بالتوفيق'],
+        keywords: ['شكرا', 'تسلم', 'متشكر', 'جزاك', 'بالتوفيق', 'يعطيك العافيه', 'حبيبي'],
         reply: `العفو، بالتوفيق دايماً في تداولاتك! لو احتجت أي مساعدة تانية أنا موجود هنا دايماً. 💛`
       }
     ];
 
+    // ردود متنوعة وذكية لو السؤال خارج قاعدة المعرفة
+    const SMART_FALLBACKS = [
+      `سؤال جميل! بس حالياً أنا متخصص في الرد على استفسارات <strong>وكالة أحمد بن علي (Exness)</strong>.<br>
+      لو سؤالك محتاج توضيح خاص، فريق الدعم على تليجرام هيرد عليك فوراً:
+      <div class="mt-2">
+        <a href="${AGENCY_CONFIG.supportAccount}" target="_blank" rel="noopener" class="bot-link bot-link-dark">تواصل مع الدعم المباشر ↗</a>
+      </div>`,
+      `أعتذر لو مفهمتش قصدك بالظبط 😅<br>
+      تقدر تسألني بكلمات بسيطة زي: <strong>فتح حساب</strong>، <strong>كود الشريك</strong>، <strong>كاش باك</strong>، أو <strong>التوصيات</strong> — أو تكلم الدعم مباشرة:
+      <div class="mt-2">
+        <a href="${AGENCY_CONFIG.supportAccount}" target="_blank" rel="noopener" class="bot-link bot-link-dark">اسأل فريق الدعم على تليجرام ↗</a>
+      </div>`,
+      `بصراحة النقطة دي خارج ردودي الجاهزة حالياً، وعشان أديك إجابة دقيقة يفضّل تتواصل مع الدعم المباشر وهما هيساعدوك فوراً:
+      <div class="mt-2">
+        <a href="${AGENCY_CONFIG.supportAccount}" target="_blank" rel="noopener" class="bot-link bot-link-dark">التواصل مع الدعم المباشر ↗</a>
+      </div>`
+    ];
+
     // =========================================================================
-    // 3. دالة الرد (Rule-Based حالياً + جاهزة للربط مع موديل محلي مستقبلاً)
+    // 4. دالة الرد (Rule-Based الذكي + جاهزة للربط مع موديل محلي مستقبلاً)
     // =========================================================================
     function getRuleBasedReply(userMessage) {
-      const normalized = userMessage.toLowerCase().trim();
-
       for (const rule of RULES) {
         for (const kw of rule.keywords) {
-          if (normalized.includes(kw.toLowerCase())) {
+          if (isFuzzyMatch(userMessage, kw)) {
             return rule.reply;
           }
         }
       }
 
-      return `معلش مفهمتش سؤالك بدقة. تقدر تختار من الأزرار بالأسفل أو تتواصل مباشرة مع فريق الدعم على تليجرام وهيردوا عليك فوراً:
-      <div class="mt-2">
-        <a href="${AGENCY_CONFIG.supportAccount}" target="_blank" rel="noopener" class="bot-link bot-link-dark">تواصل مع الدعم المباشر ↗</a>
-      </div>`;
+      const reply = SMART_FALLBACKS[fallbackIndex % SMART_FALLBACKS.length];
+      fallbackIndex++;
+      return reply;
     }
 
     // هذه الدالة جاهزة للمستقبل عند تشغيل موديل محلي (Ollama / FastAPI / Flask)
@@ -257,7 +363,7 @@
     }
 
     // =========================================================================
-    // 4. إدارة الواجهة وعرض الرسائل
+    // 5. إدارة الواجهة وعرض الرسائل
     // =========================================================================
     const chatMessagesEl = document.getElementById('chatMessages');
     const chatForm = document.getElementById('chatForm');
