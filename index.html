@@ -60,9 +60,14 @@
           EX
         </div>
         <div class="min-w-0">
-          <h1 class="text-base sm:text-lg font-extrabold text-slate-950 truncate">
-            مساعد وكالة أحمد بن علي
-          </h1>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base sm:text-lg font-extrabold text-slate-950 truncate">
+              مساعد وكالة أحمد بن علي
+            </h1>
+            <span id="adminBadge" class="hidden text-[10px] font-extrabold bg-slate-950 text-yellow-400 px-2 py-0.5 rounded-full">
+              أدمن
+            </span>
+          </div>
           <div class="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
             <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
             <span>متاح الآن للرد على استفساراتك — EXNESS</span>
@@ -115,12 +120,23 @@
 
   <script>
     // =========================================================================
-    // 1. إعدادات الوكالة والحالة العامة (مشتركة مع الموديل المحلي مستقبلاً)
+    // 1. إعدادات الوكالة وقاعدة البيانات (Firebase Realtime Database)
     // =========================================================================
     let botMode = 'rule';
     const LOCAL_LLM_ENDPOINT = 'http://localhost:8000/api/chat';
     let conversationHistory = [];
     let fallbackIndex = 0;
+
+    // رابط قاعدة البيانات الخاصة بمشروعك
+    const FIREBASE_DB_URL = 'https://ahmed-ben-ali-bot-default-rtdb.europe-west1.firebasedatabase.app';
+    const CUSTOM_RULES_PATH = `${FIREBASE_DB_URL}/custom_rules.json`;
+
+    // كلمة سر الأدمن — غيّرها لكلمة سر خاصة بك قبل الرفع على GitHub
+    const ADMIN_PASSWORD = 'Ashraf@@010';
+    let isAdmin = false;
+
+    // الردود المدرّبة أونلاين (بتتحمل تلقائياً من Firebase)
+    let dynamicRules = [];
 
     const AGENCY_CONFIG = {
       registerUrl: 'https://one.exnesstrack.net/a/amqkm6ll/',
@@ -145,24 +161,16 @@
     function normalizeArabic(text) {
       return String(text)
         .toLowerCase()
-        // إزالة التشكيل والتطويل
         .replace(/[ً-ٟـ]/g, '')
-        // توحيد الألف والهمزات
         .replace(/[إأآا]/g, 'ا')
-        // توحيد الياء والألف المقصورة
         .replace(/[ىي]/g, 'ي')
-        // توحيد التاء المربوطة والهاء
         .replace(/ة/g, 'ه')
-        // إزالة علامات الترقيم والرموز
         .replace(/[^؀-ۿa-z0-9\s]/g, ' ')
-        // تقليص الحروف المكررة (مثلاً: كاش باااك -> كاش باك)
-        .replace(/(.){2,}/g, '$1$1')
-        // تنظيف المسافات الزيادة
+        .replace(/(.) {2,}/g, '$1$1')
         .replace(/\s+/g, ' ')
         .trim();
     }
 
-    // حساب المسافة بين كلمتين (Levenshtein Distance) لاكتشاف الأخطاء الإملائية
     function levenshtein(a, b) {
       const m = a.length, n = b.length;
       if (m === 0) return n;
@@ -188,10 +196,8 @@
       const normKw = normalizeArabic(keyword);
       if (!normKw) return false;
 
-      // 1) مطابقة مباشرة بعد التنظيف
       if (normInput.includes(normKw)) return true;
 
-      // 2) تقريب الكلمات للأخطاء الإملائية (للكلمات التي طولها 4 حروف أو أكثر)
       if (normKw.length >= 4 && !normKw.includes(' ')) {
         const words = normInput.split(' ');
         for (const w of words) {
@@ -205,7 +211,7 @@
     }
 
     // =========================================================================
-    // 3. قاعدة المعرفة الموسّعة (Rule-Based + محادثات يومية)
+    // 3. قاعدة المعرفة الأساسية
     // =========================================================================
     const RULES = [
       {
@@ -313,7 +319,6 @@
       }
     ];
 
-    // ردود متنوعة وذكية لو السؤال خارج قاعدة المعرفة
     const SMART_FALLBACKS = [
       `سؤال جميل! بس حالياً أنا متخصص في الرد على استفسارات <strong>وكالة أحمد بن علي (Exness)</strong>.<br>
       لو سؤالك محتاج توضيح خاص، فريق الدعم على تليجرام هيرد عليك فوراً:
@@ -332,9 +337,160 @@
     ];
 
     // =========================================================================
-    // 4. دالة الرد (Rule-Based الذكي + جاهزة للربط مع موديل محلي مستقبلاً)
+    // 4. دوال المزامنة مع Firebase (تحميل، إضافة، حذف الردود أونلاين)
+    // =========================================================================
+    async function loadDynamicRules() {
+      try {
+        const res = await fetch(CUSTOM_RULES_PATH);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data) {
+          dynamicRules = [];
+          return;
+        }
+        dynamicRules = Object.entries(data).map(([key, val]) => ({
+          firebaseKey: key,
+          keywords: Array.isArray(val.keywords) ? val.keywords : [String(val.keywords || '')],
+          reply: String(val.reply || '')
+        })).filter(r => r.reply && r.keywords.some(Boolean));
+      } catch (err) {
+        console.warn('تعذّر تحميل الردود من Firebase:', err);
+      }
+    }
+
+    async function addDynamicRule(keywordsArray, replyText) {
+      const res = await fetch(CUSTOM_RULES_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          keywords: keywordsArray,
+          reply: replyText,
+          createdAt: Date.now()
+        })
+      });
+      if (!res.ok) throw new Error('فشل الحفظ في Firebase');
+      await loadDynamicRules();
+    }
+
+    async function deleteDynamicRuleByKey(firebaseKey) {
+      const res = await fetch(`${FIREBASE_DB_URL}/custom_rules/${firebaseKey}.json`, {
+        method: 'DELETE'
+      });
+      if (!res.ok) throw new Error('فشل الحذف من Firebase');
+      await loadDynamicRules();
+    }
+
+    // =========================================================================
+    // 5. نظام أوامر الأدمن (تبدأ بعلامة /)
+    // =========================================================================
+    async function handleAdminCommand(text) {
+      const adminBadge = document.getElementById('adminBadge');
+
+      // تسجيل الدخول كأدمن
+      if (text.startsWith('/admin ')) {
+        const pass = text.slice(7).trim();
+        if (pass === ADMIN_PASSWORD) {
+          isAdmin = true;
+          adminBadge.classList.remove('hidden');
+          return `تم تفعيل <strong>وضع الأدمن</strong> ✅<br>
+          الأوامر المتاحة لك الآن:
+          <ul class="list-disc pr-5 mt-1.5 space-y-1 text-slate-700 text-xs">
+            <li><code dir="ltr">/learn كلمة1, كلمة2 | الرد الجديد</code> — إضافة رد جديد لايف لكل العملاء</li>
+            <li><code dir="ltr">/list</code> — عرض كل الردود التي درّبت البوت عليها</li>
+            <li><code dir="ltr">/del رقم</code> — حذف رد معين باستخدام رقمه من القائمة</li>
+            <li><code dir="ltr">/logout</code> — الخروج من وضع الأدمن</li>
+          </ul>`;
+        }
+        return `كلمة السر غير صحيحة ❌`;
+      }
+
+      if (!isAdmin) {
+        return `الأمر ده متاح للأدمن فقط. لو إنت الأدمن اكتب: <code dir="ltr">/admin كلمة_السر</code>`;
+      }
+
+      if (text === '/logout') {
+        isAdmin = false;
+        adminBadge.classList.add('hidden');
+        return `تم تسجيل الخروج من وضع الأدمن.`;
+      }
+
+      if (text === '/help') {
+        return `<strong>أوامر الأدمن:</strong>
+        <ul class="list-disc pr-5 mt-1.5 space-y-1 text-slate-700 text-xs">
+          <li><code dir="ltr">/learn كلمة1, كلمة2 | الرد</code></li>
+          <li><code dir="ltr">/list</code></li>
+          <li><code dir="ltr">/del رقم</code></li>
+          <li><code dir="ltr">/logout</code></li>
+        </ul>`;
+      }
+
+      if (text.startsWith('/learn ')) {
+        const body = text.slice(7).trim();
+        const parts = body.split('|');
+        if (parts.length < 2) {
+          return `صيغة غير مكتملة ⚠️ استخدم الصيغة دي:<br><code dir="ltr">/learn الكلمة1, الكلمة2 | الرد الجديد</code>`;
+        }
+        const keywords = parts[0].split(',').map(k => k.trim()).filter(Boolean);
+        const reply = parts.slice(1).join('|').trim();
+        if (!keywords.length || !reply) {
+          return `لازم تكتب كلمة مفتاحية واحدة على الأقل وبعدها علامة <strong>|</strong> ثم الرد.`;
+        }
+        try {
+          await addDynamicRule(keywords, escapeHtml(reply).replace(/\n/g, '<br>'));
+          return `تم الحفظ بنجاح في Firebase! 🎉<br>
+          <strong>الكلمات:</strong> ${escapeHtml(keywords.join('، '))}<br>
+          <strong>الرد:</strong> ${escapeHtml(reply)}<br>
+          <span class="text-xs text-slate-500">الرد شغال الآن لكل العملاء لايف.</span>`;
+        } catch (err) {
+          return `حصل خطأ أثناء الحفظ في قاعدة البيانات. تأكد من إن صلاحيات القاعدة مفتوحة مؤقتاً.`;
+        }
+      }
+
+      if (text === '/list') {
+        await loadDynamicRules();
+        if (!dynamicRules.length) {
+          return `لسه مفيش ردود مخصصة محفوظة في Firebase.<br>ابدأ بتدريب البوت بأمر: <code dir="ltr">/learn الكلمة | الرد</code>`;
+        }
+        const items = dynamicRules.map((r, idx) =>
+          `<li><strong>${idx + 1}.</strong> [${escapeHtml(r.keywords.join('، '))}] ← <span class="text-slate-600">${r.reply}</span></li>`
+        ).join('');
+        return `<strong>الردود المحفوظة حالياً (${dynamicRules.length}):</strong>
+        <ul class="mt-2 space-y-1.5 text-xs">${items}</ul>
+        <div class="mt-2 text-xs text-slate-500">لحذف رد اكتب: <code dir="ltr">/del رقم_الرد</code></div>`;
+      }
+
+      if (text.startsWith('/del ')) {
+        const num = parseInt(text.slice(5).trim(), 10);
+        await loadDynamicRules();
+        if (isNaN(num) || num < 1 || num > dynamicRules.length) {
+          return `الرقم غير صحيح. اكتب <code dir="ltr">/list</code> الأول عشان تعرف رقم الرد.`;
+        }
+        const target = dynamicRules[num - 1];
+        try {
+          await deleteDynamicRuleByKey(target.firebaseKey);
+          return `تم حذف الرد رقم <strong>${num}</strong> بنجاح من Firebase! 🗑️`;
+        } catch (err) {
+          return `حصل خطأ أثناء الحذف من قاعدة البيانات.`;
+        }
+      }
+
+      return `أمر غير معروف. اكتب <code dir="ltr">/help</code> لعرض الأوامر المتاحة.`;
+    }
+
+    // =========================================================================
+    // 6. دالة الرد (تبحث في ردود Firebase الجديدة الأول ثم الردود الأساسية)
     // =========================================================================
     function getRuleBasedReply(userMessage) {
+      // 1) البحث أولاً في الردود المدرّبة لايف من Firebase
+      for (const rule of dynamicRules) {
+        for (const kw of rule.keywords) {
+          if (isFuzzyMatch(userMessage, kw)) {
+            return rule.reply;
+          }
+        }
+      }
+
+      // 2) البحث في الردود الأساسية
       for (const rule of RULES) {
         for (const kw of rule.keywords) {
           if (isFuzzyMatch(userMessage, kw)) {
@@ -348,7 +504,6 @@
       return reply;
     }
 
-    // هذه الدالة جاهزة للمستقبل عند تشغيل موديل محلي (Ollama / FastAPI / Flask)
     async function getLocalLLMReply(history) {
       const response = await fetch(LOCAL_LLM_ENDPOINT, {
         method: 'POST',
@@ -363,7 +518,7 @@
     }
 
     // =========================================================================
-    // 5. إدارة الواجهة وعرض الرسائل
+    // 7. إدارة الواجهة وعرض الرسائل
     // =========================================================================
     const chatMessagesEl = document.getElementById('chatMessages');
     const chatForm = document.getElementById('chatForm');
@@ -416,7 +571,9 @@
       chatInput.focus();
 
       let reply = '';
-      if (botMode === 'rule') {
+      if (text.startsWith('/')) {
+        reply = await handleAdminCommand(text);
+      } else if (botMode === 'rule') {
         reply = getRuleBasedReply(text);
       } else {
         try {
@@ -444,7 +601,9 @@
       chatInput.focus();
     });
 
+    // تشغيل الترحيب وتحميل الردود المدرّبة من Firebase عند فتح الصفحة
     initWelcome();
+    loadDynamicRules();
   </script>
 </body>
 </html>
