@@ -46,6 +46,49 @@
     .bot-link-dark:hover {
       background-color: #1e293b;
     }
+
+    /* تنسيق بلوك الكود داخل رسائل البوت */
+    .code-box {
+      direction: ltr;
+      text-align: left;
+      background-color: #0f172a;
+      color: #e2e8f0;
+      border-radius: 12px;
+      overflow: hidden;
+      margin: 10px 0;
+      border: 1px solid #1e293b;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .code-box-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background-color: #1e293b;
+      padding: 6px 12px;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    .code-copy-btn {
+      background-color: #facc15;
+      color: #0f172a;
+      font-family: 'Cairo', sans-serif;
+      font-weight: 700;
+      font-size: 11px;
+      padding: 2px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 0.2s;
+    }
+    .code-copy-btn:hover {
+      background-color: #eab308;
+    }
+    .code-box pre {
+      margin: 0;
+      padding: 12px;
+      overflow-x: auto;
+      font-size: 12px;
+      line-height: 1.5;
+    }
   </style>
 </head>
 <body class="min-h-screen flex items-center justify-center p-2 sm:p-4 bg-slate-100">
@@ -103,10 +146,26 @@
       </button>
     </div>
 
+    <!-- معاينة الصورة المختارة قبل الإرسال -->
+    <div id="imagePreviewBar" class="hidden px-4 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 shrink-0">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <img id="imagePreviewThumb" src="" alt="معاينة الشارت" class="w-10 h-10 rounded-lg object-cover border border-slate-300" />
+        <span id="imagePreviewName" class="text-xs font-semibold text-slate-700 truncate">صورة شارت جاهزة للتحليل</span>
+      </div>
+      <button id="removeImageBtn" type="button" class="text-xs font-bold text-red-600 hover:text-red-800 px-2 py-1 rounded-lg bg-red-50">
+        إزالة ✕
+      </button>
+    </div>
+
     <!-- حقل الإدخال -->
     <form id="chatForm" class="p-3 sm:p-4 bg-white border-t border-slate-200 flex items-center gap-2 shrink-0">
+      <input id="imageInput" type="file" accept="image/*" class="hidden" />
+      <button id="attachImageBtn" type="button" title="رفع صورة شارت للتحليل"
+        class="p-2.5 rounded-2xl border border-slate-300 bg-slate-50 hover:bg-yellow-400/20 hover:border-yellow-500 text-slate-700 transition-colors shrink-0">
+        📎
+      </button>
       <input id="chatInput" type="text" autocomplete="off"
-        placeholder="اكتب سؤالك هنا... (مثلاً: كاش باك، فتح حساب، توصيات)"
+        placeholder="اكتب سؤالك أو اطلب كود مؤشر أو ارفع صورة شارت..."
         class="flex-1 text-sm font-medium px-4 py-2.5 rounded-2xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-yellow-400/50 focus:border-yellow-500 transition-all" />
       <button type="submit"
         class="px-5 py-2.5 rounded-2xl bg-slate-950 hover:bg-slate-800 text-yellow-400 text-sm font-bold transition-colors shrink-0 shadow-sm">
@@ -120,20 +179,16 @@
     // =========================================================================
     // 1. إعدادات الوكالة وقاعدة البيانات (Firebase Realtime Database)
     // =========================================================================
-    let botMode = 'rule';
     const LOCAL_LLM_ENDPOINT = 'https://ahmed-bot-ai.ha0653801.workers.dev';
     let conversationHistory = [];
     let fallbackIndex = 0;
+    let pendingImage = null; // { mimeType, data, previewUrl, name }
 
-    // رابط قاعدة البيانات الخاصة بمشروعك
     const FIREBASE_DB_URL = 'https://ahmed-ben-ali-bot-default-rtdb.europe-west1.firebasedatabase.app';
     const CUSTOM_RULES_PATH = `${FIREBASE_DB_URL}/custom_rules.json`;
 
-    // كلمة سر الأدمن — غيّرها لكلمة سر خاصة بك قبل الرفع على GitHub
     const ADMIN_PASSWORD = 'Ashraf@@010';
     let isAdmin = false;
-
-    // الردود المدرّبة أونلاين (بتتحمل تلقائياً من Firebase)
     let dynamicRules = [];
 
     const AGENCY_CONFIG = {
@@ -148,13 +203,14 @@
     <ul class="list-disc pr-5 mt-1.5 space-y-0.5 text-slate-700">
       <li>فتح حساب جديد تحت وكالتنا أو نقل حسابك الحالي</li>
       <li>معرفة تفاصيل الكاش باك الآلي اليومي (50% من عمولة السبريد)</li>
-      <li>الانضمام لقنوات الصفقات اليومية، التحليلات، والخدمات التعليمية</li>
-      <li>التواصل المباشر مع فريق الدعم</li>
+      <li>تحليل صور الشارت (اضغط 📎 وارفع الصورة)</li>
+      <li>كتابة أكواد مؤشرات TradingView / MT4 / MT5</li>
+      <li>الانضمام لقنوات الصفقات اليومية، التحليلات، والدعم المباشر</li>
     </ul>
     اختار من الأزرار بالأسفل أو اكتب سؤالك مباشرة.`;
 
     // =========================================================================
-    // 2. دوال الذكاء اللغوي (تنظيف النص العربي + حساب التشابه للأخطاء الإملائية)
+    // 2. دوال الذكاء اللغوي
     // =========================================================================
     function normalizeArabic(text) {
       return String(text)
@@ -179,11 +235,7 @@
       for (let i = 1; i <= m; i++) {
         for (let j = 1; j <= n; j++) {
           const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-          dp[i][j] = Math.min(
-            dp[i - 1][j] + 1,
-            dp[i][j - 1] + 1,
-            dp[i - 1][j - 1] + cost
-          );
+          dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
         }
       }
       return dp[m][n];
@@ -193,7 +245,6 @@
       const normInput = normalizeArabic(inputText);
       const normKw = normalizeArabic(keyword);
       if (!normKw) return false;
-
       if (normInput.includes(normKw)) return true;
 
       if (normKw.length >= 4 && !normKw.includes(' ')) {
@@ -216,7 +267,7 @@
         id: 'bot_identity',
         keywords: ['اسمك ايه', 'اسمك', 'مين انت', 'انت مين', 'انت ايه', 'عرفني بنفسك', 'من انت', 'شغال ازاي', 'بتعمل ايه', 'روبوت', 'بوت', 'ذكاء اصطناعي'],
         reply: `أنا <strong>المساعد الآلي لوكالة أحمد بن علي (Exness)</strong> 🤖<br>
-        موجود هنا عشان أساعدك في أي استفسار يخص <strong>فتح حساب جديد، نقل حسابك بكود الشريك، الكاش باك اليومي (50%)، وقنوات التوصيات والتعليم</strong>. تحب نبدأ بإيه؟`
+        موجود هنا عشان أساعدك في <strong>فتح حساب جديد، نقل حسابك بكود الشريك، الكاش باك اليومي (50%)، تحليل صور الشارت، وكتابة أكواد المؤشرات</strong>. تحب نبدأ بإيه؟`
       },
       {
         id: 'about_agency',
@@ -234,8 +285,8 @@
       },
       {
         id: 'how_are_you',
-        keywords: ['عامل ايه', 'اخبارك', 'ازيك', 'كيف حالك', 'تمام', 'الحمد لله', 'احوالك', 'ايه الاخبار'],
-        reply: `الحمد لله كله تمام ومستعد أساعدك! 💛<br>قولي، بتدور على معلومة عن <strong>فتح حساب</strong> ولا <strong>الكاش باك 50%</strong> ولا <strong>التوصيات والتعليم</strong>؟`
+        keywords: ['عامل ايه', 'اخبارك', 'ازيك', 'كيف حالك', 'الحمد لله', 'احوالك', 'ايه الاخبار'],
+        reply: `الحمد لله كله تمام ومستعد أساعدك! 💛<br>قولي، بتدور على معلومة عن <strong>فتح حساب</strong> ولا <strong>الكاش باك 50%</strong> ولا <strong>تحليل شارت / كود مؤشر</strong>؟`
       },
       {
         id: 'open_account',
@@ -253,7 +304,7 @@
       },
       {
         id: 'partner_code',
-        keywords: ['نقل', 'انقل', 'كود', 'الشريك', 'شريك', 'عندي حساب', 'حسابي', 'قديم', 'تغيير'],
+        keywords: ['نقل', 'انقل', 'كود الشريك', 'شريك', 'عندي حساب', 'حسابي', 'قديم', 'تغيير'],
         reply: `لو عندك حساب Exness بالفعل وعايز تنقله تحت <strong>وكالة أحمد بن علي</strong> عشان تستفيد من الكاش باك وكل الخدمات:
         <div class="mt-2 p-2.5 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-between gap-2">
           <div>
@@ -294,7 +345,7 @@
       },
       {
         id: 'signals_education',
-        keywords: ['توصيات', 'صفقات', 'تحليلات', 'تحليل', 'تعليم', 'تعليميه', 'كورس', 'شروحات', 'اتعلم', 'قناه خاصه', 'قنوات خاصه'],
+        keywords: ['توصيات', 'صفقات', 'تحليلات', 'تعليم', 'تعليميه', 'كورس', 'شروحات', 'اتعلم', 'قناه خاصه', 'قنوات خاصه'],
         reply: `عملاء وكالة أحمد بن علي بيحصلوا على وصول مجاني لكل الخدمات التالية:<br>
         <ul class="list-disc pr-5 mt-1.5 space-y-1 text-slate-700">
           <li><strong>قنوات خاصة بالصفقات اليومية</strong> والتحليلات والتوصيات.</li>
@@ -317,8 +368,8 @@
       },
       {
         id: 'greeting',
-        keywords: ['اهلا', 'مرحبا', 'السلام', 'سلام', 'هاي', 'هالو', 'صباح', 'مساء', 'hi', 'hello', 'hey'],
-        reply: `أهلاً بيك في وكالة أحمد بن علي! 🤝<br>تقدر تسألني عن <strong>فتح حساب جديد</strong>، <strong>نقل حسابك بكود الشريك</strong>، <strong>الكاش باك (50%)</strong>، <strong>التوصيات والخدمات التعليمية</strong>، أو <strong>التواصل مع الدعم</strong>.`
+        keywords: ['اهلا', 'مرحبا', 'السلام عليكم', 'سلام عليكم', 'هاي', 'هالو', 'صباح الخير', 'مساء الخير', 'hi', 'hello', 'hey'],
+        reply: `أهلاً بيك في وكالة أحمد بن علي! 🤝<br>تقدر تسألني عن <strong>فتح حساب جديد</strong>، <strong>نقل حسابك بكود الشريك</strong>، <strong>الكاش باك (50%)</strong>، <strong>تحليل شارت</strong>، أو <strong>كتابة كود مؤشر</strong>.`
       },
       {
         id: 'thanks',
@@ -328,34 +379,21 @@
     ];
 
     const SMART_FALLBACKS = [
-      `سؤال جميل! بس حالياً أنا متخصص في الرد على استفسارات <strong>وكالة أحمد بن علي (Exness)</strong>.<br>
-      لو سؤالك محتاج توضيح خاص، فريق الدعم على تليجرام هيرد عليك فوراً:
+      `سؤال جميل! لو محتاج توضيح خاص، فريق الدعم على تليجرام هيرد عليك فوراً:
       <div class="mt-2">
         <a href="${AGENCY_CONFIG.supportAccount}" target="_blank" rel="noopener" class="bot-link bot-link-dark">تواصل مع الدعم المباشر ↗</a>
-      </div>`,
-      `أعتذر لو مفهمتش قصدك بالظبط 😅<br>
-      تقدر تسألني بكلمات بسيطة زي: <strong>فتح حساب</strong>، <strong>كود الشريك</strong>، <strong>كاش باك</strong>، أو <strong>التوصيات</strong> — أو تكلم الدعم مباشرة:
-      <div class="mt-2">
-        <a href="${AGENCY_CONFIG.supportAccount}" target="_blank" rel="noopener" class="bot-link bot-link-dark">اسأل فريق الدعم على تليجرام ↗</a>
-      </div>`,
-      `بصراحة النقطة دي خارج ردودي الجاهزة حالياً، وعشان أديك إجابة دقيقة يفضّل تتواصل مع الدعم المباشر وهما هيساعدوك فوراً:
-      <div class="mt-2">
-        <a href="${AGENCY_CONFIG.supportAccount}" target="_blank" rel="noopener" class="bot-link bot-link-dark">التواصل مع الدعم المباشر ↗</a>
       </div>`
     ];
 
     // =========================================================================
-    // 4. دوال المزامنة مع Firebase (تحميل، إضافة، حذف الردود أونلاين)
+    // 4. دوال المزامنة مع Firebase
     // =========================================================================
     async function loadDynamicRules() {
       try {
         const res = await fetch(CUSTOM_RULES_PATH);
         if (!res.ok) return;
         const data = await res.json();
-        if (!data) {
-          dynamicRules = [];
-          return;
-        }
+        if (!data) { dynamicRules = []; return; }
         dynamicRules = Object.entries(data).map(([key, val]) => ({
           firebaseKey: key,
           keywords: Array.isArray(val.keywords) ? val.keywords : [String(val.keywords || '')],
@@ -370,144 +408,76 @@
       const res = await fetch(CUSTOM_RULES_PATH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          keywords: keywordsArray,
-          reply: replyText,
-          createdAt: Date.now()
-        })
+        body: JSON.stringify({ keywords: keywordsArray, reply: replyText, createdAt: Date.now() })
       });
       if (!res.ok) throw new Error('فشل الحفظ في Firebase');
       await loadDynamicRules();
     }
 
     async function deleteDynamicRuleByKey(firebaseKey) {
-      const res = await fetch(`${FIREBASE_DB_URL}/custom_rules/${firebaseKey}.json`, {
-        method: 'DELETE'
-      });
+      const res = await fetch(`${FIREBASE_DB_URL}/custom_rules/${firebaseKey}.json`, { method: 'DELETE' });
       if (!res.ok) throw new Error('فشل الحذف من Firebase');
       await loadDynamicRules();
     }
 
     // =========================================================================
-    // 5. نظام أوامر الأدمن (تبدأ بعلامة /)
+    // 5. نظام أوامر الأدمن
     // =========================================================================
     async function handleAdminCommand(text) {
       const adminBadge = document.getElementById('adminBadge');
-
-      // تسجيل الدخول كأدمن
       if (text.startsWith('/admin ')) {
         const pass = text.slice(7).trim();
         if (pass === ADMIN_PASSWORD) {
           isAdmin = true;
           adminBadge.classList.remove('hidden');
-          return `تم تفعيل <strong>وضع الأدمن</strong> ✅<br>
-          الأوامر المتاحة لك الآن:
-          <ul class="list-disc pr-5 mt-1.5 space-y-1 text-slate-700 text-xs">
-            <li><code dir="ltr">/learn كلمة1, كلمة2 | الرد الجديد</code> — إضافة رد جديد لايف لكل العملاء</li>
-            <li><code dir="ltr">/list</code> — عرض كل الردود التي درّبت البوت عليها</li>
-            <li><code dir="ltr">/del رقم</code> — حذف رد معين باستخدام رقمه من القائمة</li>
-            <li><code dir="ltr">/logout</code> — الخروج من وضع الأدمن</li>
-          </ul>`;
+          return `تم تفعيل <strong>وضع الأدمن</strong> ✅`;
         }
         return `كلمة السر غير صحيحة ❌`;
       }
-
-      if (!isAdmin) {
-        return `الأمر ده متاح للأدمن فقط. لو إنت الأدمن اكتب: <code dir="ltr">/admin كلمة_السر</code>`;
-      }
-
+      if (!isAdmin) return `الأمر ده متاح للأدمن فقط.`;
       if (text === '/logout') {
         isAdmin = false;
         adminBadge.classList.add('hidden');
         return `تم تسجيل الخروج من وضع الأدمن.`;
       }
-
-      if (text === '/help') {
-        return `<strong>أوامر الأدمن:</strong>
-        <ul class="list-disc pr-5 mt-1.5 space-y-1 text-slate-700 text-xs">
-          <li><code dir="ltr">/learn كلمة1, كلمة2 | الرد</code></li>
-          <li><code dir="ltr">/list</code></li>
-          <li><code dir="ltr">/del رقم</code></li>
-          <li><code dir="ltr">/logout</code></li>
-        </ul>`;
-      }
-
       if (text.startsWith('/learn ')) {
         const body = text.slice(7).trim();
         const parts = body.split('|');
-        if (parts.length < 2) {
-          return `صيغة غير مكتملة ⚠️ استخدم الصيغة دي:<br><code dir="ltr">/learn الكلمة1, الكلمة2 | الرد الجديد</code>`;
-        }
+        if (parts.length < 2) return `استخدم: <code dir="ltr">/learn كلمة1, كلمة2 | الرد</code>`;
         const keywords = parts[0].split(',').map(k => k.trim()).filter(Boolean);
-        const reply = parts.slice(1).join('|').trim();
-        if (!keywords.length || !reply) {
-          return `لازم تكتب كلمة مفتاحية واحدة على الأقل وبعدها علامة <strong>|</strong> ثم الرد.`;
-        }
-        try {
-          const formattedReply = reply.replace(/\n/g, '<br>');
-          await addDynamicRule(keywords, formattedReply);
-          return `تم الحفظ بنجاح في Firebase! 🎉<br>
-          <strong>الكلمات:</strong> ${escapeHtml(keywords.join('، '))}<br>
-          <strong>الرد:</strong> ${formattedReply}<br>
-          <span class="text-xs text-slate-500">الرد شغال الآن لكل العملاء لايف.</span>`;
-        } catch (err) {
-          return `حصل خطأ أثناء الحفظ في قاعدة البيانات. تأكد من إن صلاحيات القاعدة مفتوحة مؤقتاً.`;
-        }
+        const reply = parts.slice(1).join('|').trim().replace(/\n/g, '<br>');
+        await addDynamicRule(keywords, reply);
+        return `تم الحفظ بنجاح في Firebase! 🎉`;
       }
-
       if (text === '/list') {
         await loadDynamicRules();
-        if (!dynamicRules.length) {
-          return `لسه مفيش ردود مخصصة محفوظة في Firebase.<br>ابدأ بتدريب البوت بأمر: <code dir="ltr">/learn الكلمة | الرد</code>`;
-        }
-        const items = dynamicRules.map((r, idx) =>
-          `<li><strong>${idx + 1}.</strong> [${escapeHtml(r.keywords.join('، '))}] ← <span class="text-slate-600">${r.reply}</span></li>`
-        ).join('');
-        return `<strong>الردود المحفوظة حالياً (${dynamicRules.length}):</strong>
-        <ul class="mt-2 space-y-1.5 text-xs">${items}</ul>
-        <div class="mt-2 text-xs text-slate-500">لحذف رد اكتب: <code dir="ltr">/del رقم_الرد</code></div>`;
+        if (!dynamicRules.length) return `لا توجد ردود مخصصة محفوظة.`;
+        return dynamicRules.map((r, i) => `<strong>${i + 1}.</strong> [${escapeHtml(r.keywords.join('، '))}]`).join('<br>');
       }
-
       if (text.startsWith('/del ')) {
         const num = parseInt(text.slice(5).trim(), 10);
         await loadDynamicRules();
-        if (isNaN(num) || num < 1 || num > dynamicRules.length) {
-          return `الرقم غير صحيح. اكتب <code dir="ltr">/list</code> الأول عشان تعرف رقم الرد.`;
-        }
-        const target = dynamicRules[num - 1];
-        try {
-          await deleteDynamicRuleByKey(target.firebaseKey);
-          return `تم حذف الرد رقم <strong>${num}</strong> بنجاح من Firebase! 🗑️`;
-        } catch (err) {
-          return `حصل خطأ أثناء الحذف من قاعدة البيانات.`;
-        }
+        if (isNaN(num) || num < 1 || num > dynamicRules.length) return `رقم غير صحيح.`;
+        await deleteDynamicRuleByKey(dynamicRules[num - 1].firebaseKey);
+        return `تم حذف الرد رقم ${num} بنجاح 🗑️`;
       }
-
-      return `أمر غير معروف. اكتب <code dir="ltr">/help</code> لعرض الأوامر المتاحة.`;
+      return `أمر غير معروف.`;
     }
 
     // =========================================================================
-    // 6. دالة الرد (تبحث في ردود Firebase الجديدة الأول ثم الردود الأساسية)
+    // 6. دالة الرد الذكي + تنسيق الأكواد والرسائل
     // =========================================================================
     function getRuleBasedReply(userMessage) {
-      // 1) البحث أولاً في الردود المدرّبة لايف من Firebase
       for (const rule of dynamicRules) {
         for (const kw of rule.keywords) {
-          if (isFuzzyMatch(userMessage, kw)) {
-            return rule.reply;
-          }
+          if (isFuzzyMatch(userMessage, kw)) return rule.reply;
         }
       }
-
-      // 2) البحث في الردود الأساسية
       for (const rule of RULES) {
         for (const kw of rule.keywords) {
-          if (isFuzzyMatch(userMessage, kw)) {
-            return rule.reply;
-          }
+          if (isFuzzyMatch(userMessage, kw)) return rule.reply;
         }
       }
-
       const reply = SMART_FALLBACKS[fallbackIndex % SMART_FALLBACKS.length];
       fallbackIndex++;
       return reply;
@@ -518,21 +488,17 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          messages: history.map(m => ({ role: m.role, content: m.content }))
+          messages: history.map(m => ({
+            role: m.role,
+            content: m.content,
+            image: m.image ? { mimeType: m.image.mimeType, data: m.image.data } : undefined
+          }))
         })
       });
-      if (!response.ok) throw new Error('فشل الاتصال بالموديل المحلي');
+      if (!response.ok) throw new Error('فشل الاتصال');
       const data = await response.json();
       return data.reply;
     }
-
-    // =========================================================================
-    // 7. إدارة الواجهة وعرض الرسائل
-    // =========================================================================
-    const chatMessagesEl = document.getElementById('chatMessages');
-    const chatForm = document.getElementById('chatForm');
-    const chatInput = document.getElementById('chatInput');
-    const clearChatBtn = document.getElementById('clearChatBtn');
 
     function escapeHtml(str) {
       return String(str)
@@ -542,20 +508,117 @@
         .replace(/"/g, '&quot;');
     }
 
+    // تحويل بلوكات الكود (```lang ... ```) إلى مربعات كود احترافية مع زر نسخ
+    function formatAssistantMessage(text) {
+      if (!text) return '';
+      // إذا كان الرد يحتوي على HTML جاهز من القواعد الثابتة (مثل iframe أو bot-link) نعرضه كما هو
+      if (text.includes('<iframe') || text.includes('bot-link') || text.includes('<ul') || text.includes('<ol')) {
+        return text;
+      }
+
+      const codeBlockRegex = /```([\w-]*)\n?([\s\S]*?)```/g;
+      let lastIndex = 0;
+      let result = '';
+      let match;
+
+      while ((match = codeBlockRegex.exec(text)) !== null) {
+        const before = escapeHtml(text.slice(lastIndex, match.index)).replace(/\n/g, '<br>');
+        const lang = escapeHtml(match[1] || 'code');
+        const code = escapeHtml(match[2].trim());
+        const encodedCode = encodeURIComponent(match[2].trim());
+
+        result += before;
+        result += `
+          <div class="code-box">
+            <div class="code-box-header">
+              <span>${lang.toUpperCase()}</span>
+              <button type="button" class="code-copy-btn" onclick="copyCodeBlock(this, '${encodedCode}')">نسخ الكود</button>
+            </div>
+            <pre><code>${code}</code></pre>
+          </div>`;
+        lastIndex = codeBlockRegex.lastIndex;
+      }
+
+      const after = escapeHtml(text.slice(lastIndex)).replace(/\n/g, '<br>');
+      result += after;
+      return result;
+    }
+
+    window.copyCodeBlock = function(btn, encodedCode) {
+      const raw = decodeURIComponent(encodedCode);
+      navigator.clipboard.writeText(raw).then(() => {
+        const oldText = btn.textContent;
+        btn.textContent = 'تم النسخ ✓';
+        setTimeout(() => { btn.textContent = oldText; }, 1800);
+      });
+    };
+
+    // =========================================================================
+    // 7. إدارة الواجهة ورفع صور الشارت
+    // =========================================================================
+    const chatMessagesEl = document.getElementById('chatMessages');
+    const chatForm = document.getElementById('chatForm');
+    const chatInput = document.getElementById('chatInput');
+    const clearChatBtn = document.getElementById('clearChatBtn');
+    const attachImageBtn = document.getElementById('attachImageBtn');
+    const imageInput = document.getElementById('imageInput');
+    const imagePreviewBar = document.getElementById('imagePreviewBar');
+    const imagePreviewThumb = document.getElementById('imagePreviewThumb');
+    const imagePreviewName = document.getElementById('imagePreviewName');
+    const removeImageBtn = document.getElementById('removeImageBtn');
+
+    function clearPendingImage() {
+      pendingImage = null;
+      imageInput.value = '';
+      imagePreviewBar.classList.add('hidden');
+      imagePreviewThumb.src = '';
+    }
+
+    attachImageBtn.addEventListener('click', () => imageInput.click());
+    removeImageBtn.addEventListener('click', clearPendingImage);
+
+    imageInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      if (!file.type.startsWith('image/')) {
+        alert('من فضلك اختر ملف صورة صحيح.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result;
+        const base64Data = dataUrl.split(',')[1];
+        pendingImage = {
+          mimeType: file.type,
+          data: base64Data,
+          previewUrl: dataUrl,
+          name: file.name
+        };
+        imagePreviewThumb.src = dataUrl;
+        imagePreviewName.textContent = file.name;
+        imagePreviewBar.classList.remove('hidden');
+      };
+      reader.readAsDataURL(file);
+    });
+
     function renderChat() {
       chatMessagesEl.innerHTML = conversationHistory.map(msg => {
         if (msg.role === 'user') {
+          const imgHtml = msg.image?.previewUrl
+            ? `<img src="${msg.image.previewUrl}" alt="صورة شارت" class="mb-2 max-w-full max-h-60 rounded-xl border border-slate-700 object-contain" />`
+            : '';
+          const textHtml = msg.content ? `<div>${escapeHtml(msg.content)}</div>` : '';
           return `
             <div class="flex justify-start">
               <div class="max-w-[82%] bg-slate-950 text-white text-sm font-medium px-4 py-2.5 rounded-2xl rounded-tr-sm shadow-sm leading-relaxed">
-                ${escapeHtml(msg.content)}
+                ${imgHtml}${textHtml}
               </div>
             </div>`;
         }
         return `
           <div class="flex justify-end">
-            <div class="max-w-[88%] bg-white border border-slate-200 text-slate-800 text-sm px-4 py-3 rounded-2xl rounded-tl-sm shadow-sm leading-relaxed">
-              ${msg.content}
+            <div class="max-w-[90%] bg-white border border-slate-200 text-slate-800 text-sm px-4 py-3 rounded-2xl rounded-tl-sm shadow-sm leading-relaxed">
+              ${formatAssistantMessage(msg.content)}
             </div>
           </div>`;
       }).join('');
@@ -564,24 +627,36 @@
     }
 
     function initWelcome() {
-      conversationHistory = [
-        { role: 'assistant', content: WELCOME_MESSAGE }
-      ];
+      conversationHistory = [{ role: 'assistant', content: WELCOME_MESSAGE }];
       renderChat();
     }
 
     async function handleSendMessage(rawText) {
       const text = rawText.trim();
-      if (!text) return;
+      const attached = pendingImage;
+      if (!text && !attached) return;
 
-      conversationHistory.push({ role: 'user', content: text });
+      conversationHistory.push({
+        role: 'user',
+        content: text || (attached ? 'حلل صورة الشارت دي من فضلك' : ''),
+        image: attached || null
+      });
+
+      clearPendingImage();
       renderChat();
       chatInput.value = '';
       chatInput.focus();
 
       let reply = '';
-      if (text.startsWith('/')) {
+      if (text.startsWith('/') && !attached) {
         reply = await handleAdminCommand(text);
+      } else if (attached) {
+        // لو فيه صورة شارت، نبعتها مباشرة للذكاء الاصطناعي
+        try {
+          reply = await getLocalLLMReply(conversationHistory);
+        } catch (err) {
+          reply = 'فيه ضغط بسيط حالياً، جرّب ترفع الصورة تاني بعد ثواني.';
+        }
       } else {
         const ruleReply = getRuleBasedReply(text);
         const isFallback = SMART_FALLBACKS.includes(ruleReply);
@@ -611,11 +686,11 @@
     });
 
     clearChatBtn.addEventListener('click', () => {
+      clearPendingImage();
       initWelcome();
       chatInput.focus();
     });
 
-    // تشغيل الترحيب وتحميل الردود المدرّبة من Firebase عند فتح الصفحة
     initWelcome();
     loadDynamicRules();
   </script>
