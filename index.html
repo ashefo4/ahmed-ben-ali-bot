@@ -262,9 +262,19 @@
           </div>
         </div>
         <p class="mt-2 text-slate-700">
-          <strong>طريقة النقل:</strong> تواصل مع <strong>دعم شركة Exness نفسها</strong> (الشات المباشر داخل حسابك) واطلب منهم نقل حسابك تحت كود الشريك الموضح بالأعلى.
+          <strong>طريقة النقل:</strong> تواصل مع <strong>دعم شركة Exness نفسها</strong> (الشات المباشر داخل حسابك) واطلب منهم نقل حسابك تحت كود الشريك الموضح بالأعلى، وتقدر تشوف الشرح عملي من الفيديو ده مباشرة:
         </p>
-        <p class="mt-1 text-slate-600 text-xs">وبعد إتمام النقل، ابعت رقم حسابك لدعم الوكالة لتفعيل الكاش باك والقنوات الخاصة فوراً.</p>
+        <div class="mt-3 rounded-xl overflow-hidden border border-slate-200 shadow-sm aspect-video bg-slate-900">
+          <iframe
+            class="w-full h-full"
+            src="https://www.youtube.com/embed/CG8ak2Z3imU"
+            title="شرح نقل حساب اكسنس لوكالة أحمد بن علي"
+            frameborder="0"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allowfullscreen>
+          </iframe>
+        </div>
+        <p class="mt-2 text-slate-600 text-xs">وبعد إتمام النقل، ابعت رقم حسابك لدعم الوكالة لتفعيل الكاش باك والقنوات الخاصة فوراً.</p>
         <div class="mt-1">
           <a href="${AGENCY_CONFIG.supportAccount}" target="_blank" rel="noopener" class="bot-link bot-link-dark">إرسال الحساب لدعم الوكالة ↗</a>
         </div>`
@@ -570,7 +580,7 @@
       chatInput.focus();
 
       let reply = '';
-if (text.startsWith('/')) {
+      if (text.startsWith('/')) {
         reply = await handleAdminCommand(text);
       } else {
         const ruleReply = getRuleBasedReply(text);
@@ -586,7 +596,6 @@ if (text.startsWith('/')) {
           }
         }
       }
-
 
       conversationHistory.push({ role: 'assistant', content: reply });
       renderChat();
