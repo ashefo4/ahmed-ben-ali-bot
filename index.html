@@ -121,7 +121,7 @@
     // 1. إعدادات الوكالة وقاعدة البيانات (Firebase Realtime Database)
     // =========================================================================
     let botMode = 'rule';
-    const LOCAL_LLM_ENDPOINT = 'http://localhost:8000/api/chat';
+    const LOCAL_LLM_ENDPOINT = 'https://ahmed-bot-ai.ha0653801.workers.dev';
     let conversationHistory = [];
     let fallbackIndex = 0;
 
@@ -570,17 +570,23 @@
       chatInput.focus();
 
       let reply = '';
-      if (text.startsWith('/')) {
+if (text.startsWith('/')) {
         reply = await handleAdminCommand(text);
-      } else if (botMode === 'rule') {
-        reply = getRuleBasedReply(text);
       } else {
-        try {
-          reply = await getLocalLLMReply(conversationHistory);
-        } catch (err) {
-          reply = getRuleBasedReply(text);
+        const ruleReply = getRuleBasedReply(text);
+        const isFallback = SMART_FALLBACKS.includes(ruleReply);
+
+        if (!isFallback) {
+          reply = ruleReply;
+        } else {
+          try {
+            reply = await getLocalLLMReply(conversationHistory);
+          } catch (err) {
+            reply = ruleReply;
+          }
         }
       }
+
 
       conversationHistory.push({ role: 'assistant', content: reply });
       renderChat();
